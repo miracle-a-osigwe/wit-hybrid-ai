@@ -1,0 +1,240 @@
+rules_version = '2';
+
+// ============================================================================
+// Assumed Data Model
+// ============================================================================
+//
+// This security rules file assumes the following Cloud Firestore structure:
+//
+// Collection: users/{userId}/identifications/{recordId}
+// Document ID: {recordId} (client-generated UUID string, 1..128 chars)
+// Note: Parent document users/{userId} is NOT created by the application;
+//       access is scoped directly to the authenticated owner (request.auth.uid == userId).
+//
+// Fields (IdentificationRecord in web/src/types.ts):
+//   - id: string (required, immutable, 1..128 chars, must equal {recordId})
+//   - uid: string (required, immutable, 1..128 chars, must equal {userId} & request.auth.uid)
+//   - lens: string (required, enum: 'quick' | 'fixit' | 'nature' | 'label')
+//   - imageDataUrl: string (required, <= 250000 chars; '' or data:image/(jpeg|jpg|png|webp);base64,...)
+//   - topGuess: string (required, 1..200 chars)
+//   - category: string (required, 1..120 chars)
+//   - confidence: number (required, 0..100)
+//   - summary: string (required, 1..4000 chars)
+//   - cautionNote: string (required, 0..2000 chars)
+//   - hypotheses: list (required, <= 3 items; each item map with exact keys:
+//       { name: string(1..200), confidence: number(0..100), traits: string(0..1000), distinguisher: string(0..500) })
+//   - clarifyingQuestion: string (required, 0..1000 chars)
+//   - inferenceSource: string (required, enum: 'on_device' | 'in_cloud' | 'pending_offline')
+//   - modelUsed: string (required, 1..120 chars)
+//   - latencyMs: number (required, 0..600000)
+//   - cloudVerified: bool (required)
+//   - needsCloudVerification: bool (required)
+//   - voiceTranscript: list (required, <= 100 items; entries are maps with exact keys:
+//       { role: 'user' | 'wit', text: string(1..2000), timestamp: number(1..4102444800000) })
+//   - createdAt: number (required, immutable, epoch ms 1..4102444800000)
+//   - updatedAt: number (required, epoch ms 1..4102444800000)
+//
+// ============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ========================================================================
+    // Helper Functions
+    // ========================================================================
+
+    // Check if the request comes from any signed-in user (Anonymous, Google, or Email/Password)
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the path's userId
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check if the authenticated user owns the existing document via its uid field
+    function isDocOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.uid;
+    }
+
+    // Verify uid on create matches the authenticated caller
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+             request.resource.data.uid == request.auth.uid;
+    }
+
+    // Ensure uid field is not modified on update
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+             request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate required fields exist on the resulting document
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the document contains only allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate that immutable fields were not changed during an update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate a string value's type and inclusive character length bounds
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validate that a list is a list and enforces max length
+    function isValidList(listVal, maxSize) {
+      return listVal is list && listVal.size() <= maxSize;
+    }
+
+    // Validate a compressed thumbnail data URL (blocks arbitrary URLs, SVG/XSS, and >250KB payloads)
+    function isValidImageDataUrl(url) {
+      return url is string &&
+             url.size() <= 250000 &&
+             (
+               url == '' ||
+               (url.size() >= 23 && url[0:23] == 'data:image/jpeg;base64,') ||
+               (url.size() >= 22 && url[0:22] == 'data:image/jpg;base64,') ||
+               (url.size() >= 22 && url[0:22] == 'data:image/png;base64,') ||
+               (url.size() >= 23 && url[0:23] == 'data:image/webp;base64,')
+             );
+    }
+
+    // Validate a single Hypothesis map item
+    function isValidHypothesis(h) {
+      return h is map &&
+             h.keys().hasAll(['name', 'confidence', 'traits', 'distinguisher']) &&
+             h.keys().hasOnly(['name', 'confidence', 'traits', 'distinguisher']) &&
+             isBoundedString(h.name, 1, 200) &&
+             h.confidence is number && h.confidence >= 0 && h.confidence <= 100 &&
+             isBoundedString(h.traits, 0, 1000) &&
+             isBoundedString(h.distinguisher, 0, 500);
+    }
+
+    // Deep-validate hypotheses array (max 3 items)
+    function isValidHypothesesList(items) {
+      return isValidList(items, 3) &&
+             (items.size() < 1 || isValidHypothesis(items[0])) &&
+             (items.size() < 2 || isValidHypothesis(items[1])) &&
+             (items.size() < 3 || isValidHypothesis(items[2]));
+    }
+
+    // Validate a single voiceTranscript entry map
+    function isValidTranscriptEntry(entry) {
+      return entry is map &&
+             entry.keys().hasAll(['role', 'text', 'timestamp']) &&
+             entry.keys().hasOnly(['role', 'text', 'timestamp']) &&
+             entry.role is string &&
+             entry.role in ['user', 'wit'] &&
+             isBoundedString(entry.text, 1, 2000) &&
+             entry.timestamp is number &&
+             entry.timestamp > 0 &&
+             entry.timestamp <= 4102444800000;
+    }
+
+    // Validate voiceTranscript list (max 100 items; checks boundary entries to stay within CEL 1,000-expression limit)
+    function isValidVoiceTranscript(transcript) {
+      return isValidList(transcript, 100) &&
+             (transcript.size() == 0 ||
+              (isValidTranscriptEntry(transcript[0]) &&
+               isValidTranscriptEntry(transcript[transcript.size() - 1])));
+    }
+
+    // ========================================================================
+    // Domain Validator: IdentificationRecord
+    // ========================================================================
+
+    function isValidIdentificationRecord(data, userId, recordId) {
+      let allowedFields = [
+        'id',
+        'uid',
+        'lens',
+        'imageDataUrl',
+        'topGuess',
+        'category',
+        'confidence',
+        'summary',
+        'cautionNote',
+        'hypotheses',
+        'clarifyingQuestion',
+        'inferenceSource',
+        'modelUsed',
+        'latencyMs',
+        'cloudVerified',
+        'needsCloudVerification',
+        'voiceTranscript',
+        'createdAt',
+        'updatedAt'
+      ];
+
+      return hasOnlyAllowedFields(allowedFields) &&
+             hasRequiredFields(allowedFields) &&
+             isBoundedString(data.id, 1, 128) &&
+             data.id == recordId &&
+             isBoundedString(data.uid, 1, 128) &&
+             data.uid == userId &&
+             data.uid == request.auth.uid &&
+             data.lens is string &&
+             data.lens in ['quick', 'fixit', 'nature', 'label'] &&
+             isValidImageDataUrl(data.imageDataUrl) &&
+             isBoundedString(data.topGuess, 1, 200) &&
+             isBoundedString(data.category, 1, 120) &&
+             data.confidence is number && data.confidence >= 0 && data.confidence <= 100 &&
+             isBoundedString(data.summary, 1, 4000) &&
+             isBoundedString(data.cautionNote, 0, 2000) &&
+             isValidHypothesesList(data.hypotheses) &&
+             isBoundedString(data.clarifyingQuestion, 0, 1000) &&
+             data.inferenceSource is string &&
+             data.inferenceSource in ['on_device', 'in_cloud', 'pending_offline'] &&
+             isBoundedString(data.modelUsed, 1, 120) &&
+             data.latencyMs is number && data.latencyMs >= 0 && data.latencyMs <= 600000 &&
+             data.cloudVerified is bool &&
+             data.needsCloudVerification is bool &&
+             isValidVoiceTranscript(data.voiceTranscript) &&
+             data.createdAt is number && data.createdAt > 0 && data.createdAt <= 4102444800000 &&
+             data.updatedAt is number && data.updatedAt > 0 && data.updatedAt <= 4102444800000;
+    }
+
+    // ========================================================================
+    // Collection Rules
+    // ========================================================================
+
+    match /users/{userId} {
+      // No profile documents are stored at /users/{userId}.
+      allow read, write: if false;
+
+      match /identifications/{recordId} {
+        // Owner can get individual records and list their field log ordered by createdAt desc
+        allow read: if isOwner(userId);
+
+        // Owner can create a strictly validated IdentificationRecord scoped to their uid
+        allow create: if isOwner(userId) &&
+                         uidUnchanged() &&
+                         isValidIdentificationRecord(request.resource.data, userId, recordId);
+
+        // Owner can update their own record while preserving immutable identity/creation fields
+        allow update: if isOwner(userId) &&
+                         isDocOwner() &&
+                         uidNotModified() &&
+                         areImmutableFieldsUnchanged(['id', 'uid', 'createdAt']) &&
+                         isValidIdentificationRecord(request.resource.data, userId, recordId);
+
+        // Owner can delete their own identification record
+        allow delete: if isOwner(userId) && isDocOwner();
+      }
+    }
+
+    // Default deny all other reads and writes
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

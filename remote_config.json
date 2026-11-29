@@ -1,0 +1,32 @@
+{
+  "parameters": {
+    "wit_cloud_model": {
+      "defaultValue": {
+        "value": "gemini-3.8-flash"
+      },
+      "valueType": "STRING",
+      "description": "Cloud fallback model for Stage 1 visual triage and Stage 2 Search Grounding verification"
+    },
+    "wit_live_model": {
+      "defaultValue": {
+        "value": "gemini-3.1-flash-live-preview"
+      },
+      "valueType": "STRING",
+      "description": "Gemini Live bidirectional audio model"
+    },
+    "wit_enable_search_grounding": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "valueType": "BOOLEAN",
+      "description": "Enable Google Search Grounding during Stage 2 Cloud verification"
+    },
+    "wit_confidence_threshold": {
+      "defaultValue": {
+        "value": "75"
+      },
+      "valueType": "NUMBER",
+      "description": "Confidence threshold below which WIT prompts for clarifying voice clues"
+    }
+  }
+}

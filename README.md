@@ -7,7 +7,7 @@
 
 ---
 
-## Why WIT Wins with Hybrid AI
+## WIT Hybrid AI
 
 People most often ask *"what is this?"* where internet is poor, roaming is expensive, or privacy matters—on hiking trails (plants/mushrooms), in basements/garages (connectors, circuit components, warning lights), or abroad (labels & signs).
 
@@ -26,7 +26,7 @@ People most often ask *"what is this?"* where internet is poor, roaming is expen
 
 ## Architecture & Navigation
 
-Both Web and Android share one Firebase backend (`wit-hybrid-ai`) and 4 functional groups:
+Both Web and Android share your Firebase backend and 4 functional groups:
 - **Web:** Sticky **Top Header Navigation** (`Dashboard` · `Playground` · `Settings` · `Account`)
 - **Mobile / Android:** Thumb-reachable **Bottom Navigation Bar** (`Dashboard` · `Playground` · `Settings` · `Account`)
 - **Theme:** Earthy Sage & Terracotta (Warm Light: `#F7F4EE` oatmeal, `#FFFDF9` cream, `#5B7355` olive-sage, `#C86446` terracotta)
@@ -37,19 +37,24 @@ Both Web and Android share one Firebase backend (`wit-hybrid-ai`) and 4 function
 - **Firebase Authentication:** Instant Guest Anonymous Auth + Google Sign-In & Email/Password account linking for Web ↔ Android sync
 - **Cloud Firestore:** Offline-persistent `users/{uid}/identifications/{id}` Field Log with strict owner-scoped `firestore.rules`
 - **Firebase Remote Config:** Remotely updates cloud fallback model (`wit_cloud_model`), Live API model (`wit_live_model`), and Search Grounding flags
-- **Firebase Hosting:** Hosted Web SPA (`https://wit-hybrid-ai.web.app`)
+- **Firebase Hosting:** Hosted Web SPA (`npm run build && firebase deploy --only hosting`)
 
 ---
 
 ## Project Structure
 
 ```text
-├── web/                  # React + Vite + TypeScript + Tailwind Web App
-├── android/              # Kotlin + Jetpack Compose + CameraX Android App
-├── firebase.json         # Hosting, Firestore, Remote Config, Auth config
-├── firestore.rules       # Owner-scoped schema-validated Security Rules
-├── remote_config.json    # Remote Config template
-└── LICENSE               # Apache-2.0
+├── web/                              # React + Vite + TypeScript + Tailwind Web App
+│   ├── .env.example                  # Template for Web Firebase credentials -> copy to web/.env.local
+│   └── src/firebase/client.ts        # Reads VITE_FIREBASE_* from environment variables
+├── android/                          # Kotlin + Jetpack Compose + CameraX Android App
+│   └── app/
+│       └── google-services.example.json  # Template -> place your google-services.json in android/app/
+├── .firebaserc.example               # Template -> copy to .firebaserc with your Firebase project ID
+├── firebase.json                     # Hosting, Firestore, Remote Config, Auth config
+├── firestore.rules                   # Owner-scoped schema-validated Security Rules
+├── remote_config.json                # Remote Config template
+└── LICENSE                           # Apache-2.0
 ```
 
 ---
@@ -60,11 +65,27 @@ Both Web and Android share one Firebase backend (`wit-hybrid-ai`) and 4 function
 - Node.js 20+
 - Android Studio / JDK 17+ (for Android build)
 - Firebase CLI (`npx -y firebase-tools@latest --version`)
-- Ensure Firebase AI Logic API (`firebasevertexai.googleapis.com`) and Gemini Developer API (`generativelanguage.googleapis.com`) are enabled in your Firebase project (`npx -y firebase-tools@latest init ailogic`).
+- Create a Firebase project and enable **Firebase AI Logic** (`firebasevertexai.googleapis.com`) and the **Gemini Developer API** (`generativelanguage.googleapis.com`):
+  ```bash
+  npx -y firebase-tools@latest init ailogic
+  ```
+- Enable **Authentication** providers (Anonymous, Email/Password, and optionally Google Sign-In in Firebase Console), create a **Cloud Firestore** database, and deploy rules/indexes/Remote Config:
+  ```bash
+  cp .firebaserc.example .firebaserc
+  # Edit .firebaserc with your Firebase project ID, then deploy backend config:
+  npx -y firebase-tools@latest deploy --only firestore,remoteconfig
+  ```
 
-### 2. Web App
+### 2. Configure Credentials (Gitignored)
+All project keys and service configs live in gitignored local files so the repository stays safe to fork and reuse:
+- **Firebase CLI:** Copy `.firebaserc.example` to `.firebaserc` and set your project ID.
+- **Web App:** Copy `web/.env.example` to `web/.env.local` and paste your Firebase Web App config (`VITE_FIREBASE_*`).
+- **Android App:** Download your `google-services.json` from Firebase Console (package name `com.wit.hybridai`) into `android/app/google-services.json` (see `android/app/google-services.example.json` for the expected structure).
+
+### 3. Web App
 ```bash
 cd web
+cp .env.example .env.local   # fill in your Firebase Web App credentials
 npm install
 npm run dev
 ```
@@ -73,7 +94,7 @@ To test **On-Device Gemini Nano** in Chrome Desktop (139+):
 2. Open `http://localhost:5173` and select **Auto Hybrid** or **Private / Offline Only** in **Settings**.
 3. For **App Check** during local testing, check the browser console for the generated `AppCheck debug token` UUID and register it in Firebase Console → **App Check → Apps → Manage debug tokens**.
 
-### 3. Android App
+### 4. Android App
 1. Open `android/` in Android Studio (or run `./gradlew :app:assembleDebug` / `gradle :app:assembleDebug`).
 2. `DebugAppCheckProviderFactory` is automatically enabled in debug builds—check Logcat for `DebugAppCheckProvider` to register your debug token in Firebase Console if App Check enforcement is enabled.
 3. Install on a physical device (e.g., `adb install android/app/build/outputs/apk/debug/app-debug.apk`).
